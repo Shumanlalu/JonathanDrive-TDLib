@@ -40,7 +40,8 @@ jobs:
           xcodebuild -version
 
       - name: Install build dependencies
-        run: brew install gperf cmake
+        # cmake is preinstalled on the GitHub macOS image; only gperf is missing.
+        run: brew install gperf
 
       - name: Build OpenSSL + TDLib (${{ matrix.platform }})
         run: ./scripts/build-platform.sh "${{ matrix.platform }}"
@@ -74,6 +75,20 @@ jobs:
           for f in "$DEVICE/lib/libtdjson.a" "$SIM/lib/libtdjson.a"; do
             [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
           done
+
+          check_archs() {
+            local label="$1" file="$2" archs
+            archs="$(lipo -archs "$file")"
+            echo "$label architectures: $archs"
+            for required in "${@:3}"; do
+              case " $archs " in
+                *" $required "*) ;;
+                *) echo "::error::$label slice is missing $required (found: $archs)"; exit 1 ;;
+              esac
+            done
+          }
+          check_archs "device" "$DEVICE/lib/libtdjson.a" arm64
+          check_archs "simulator" "$SIM/lib/libtdjson.a" arm64 x86_64
 
           mkdir -p dist
           xcodebuild -create-xcframework \

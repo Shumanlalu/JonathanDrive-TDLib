@@ -136,6 +136,8 @@ if ! nm -gU "$OUT_DIR/lib/libtdjson.a" 2>/dev/null | grep -q '_td_json_client_se
   exit 1
 fi
 
+echo "Architectures: $(lipo -archs "$OUT_DIR/lib/libtdjson.a")"
+
 {
   echo "platform=$PLATFORM"
   echo "tdlib_tag=$TDLIB_TAG"
