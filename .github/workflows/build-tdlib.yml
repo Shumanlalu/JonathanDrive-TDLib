@@ -38,7 +38,7 @@ jobs:
           xcodebuild -version
 
       - name: Install build dependencies
-        run: brew install gperf cmake coreutils
+        run: brew install gperf cmake
 
       - name: Build OpenSSL + TDLib (${{ matrix.platform }})
         run: ./scripts/build-platform.sh "${{ matrix.platform }}"

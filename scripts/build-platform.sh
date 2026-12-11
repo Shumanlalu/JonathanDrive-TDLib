@@ -112,7 +112,10 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/lib" "$OUT_DIR/include"
 cp -R "$INSTALL_DIR/include/." "$OUT_DIR/include/"
 
-mapfile -t TDLIB_LIBS < <(find "$INSTALL_DIR/lib" -maxdepth 1 -name '*.a' -print | sort)
+TDLIB_LIBS=()
+while IFS= read -r library; do
+  TDLIB_LIBS+=("$library")
+done < <(find "$INSTALL_DIR/lib" -maxdepth 1 -name '*.a' -print | sort)
 if [ "${#TDLIB_LIBS[@]}" -eq 0 ]; then
   echo "No TDLib static libraries were installed" >&2
   exit 1
