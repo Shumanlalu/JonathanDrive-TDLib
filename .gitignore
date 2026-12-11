@@ -1,0 +1,6 @@
+work/
+output/
+dist/
+artifacts/
+*.zip
+*.sha256

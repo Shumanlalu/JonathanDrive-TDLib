@@ -1,0 +1,121 @@
+name: Build TDLib iOS XCFramework
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/build-tdlib.yml'
+
+permissions:
+  contents: write
+
+env:
+  TDLIB_TAG: v1.8.71
+  RELEASE_TAG: tdlib-v1.8.71-static-ios-1
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - iOS
+          - iOS-simulator
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          set -euo pipefail
+          latest="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "${latest:-}" ]; then
+            sudo xcode-select -s "$latest/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Install build dependencies
+        run: brew install gperf cmake coreutils
+
+      - name: Build OpenSSL + TDLib (${{ matrix.platform }})
+        run: ./scripts/build-platform.sh "${{ matrix.platform }}"
+
+      - name: Upload platform artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tdjson-${{ matrix.platform }}
+          path: output/${{ matrix.platform }}
+          if-no-files-found: error
+
+  package:
+    name: Package XCFramework
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download both slices
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create XCFramework and zip
+        run: |
+          set -euo pipefail
+          DEVICE="artifacts/tdjson-iOS"
+          SIM="artifacts/tdjson-iOS-simulator"
+
+          for f in "$DEVICE/lib/libtdjson.a" "$SIM/lib/libtdjson.a"; do
+            [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+
+          mkdir -p dist
+          xcodebuild -create-xcframework \
+            -library "$DEVICE/lib/libtdjson.a" -headers "$DEVICE/include" \
+            -library "$SIM/lib/libtdjson.a" -headers "$SIM/include" \
+            -output dist/tdjson.xcframework
+
+          # Ship shared headers separately so the app can use one stable include path
+          # for its Objective-C bridging header on every platform slice.
+          cp -R "$SIM/include" dist/include
+          cp "$SIM/BUILD_INFO.txt" dist/BUILD_INFO.txt
+
+          # License material for the redistributed open-source binaries.
+          {
+            echo "TDLib is distributed under the Boost Software License 1.0."
+            echo "Source: https://github.com/tdlib/td at tag ${TDLIB_TAG}"
+            echo
+            echo "OpenSSL is distributed under the Apache License 2.0."
+            echo "Source: https://github.com/openssl/openssl"
+          } > dist/THIRD_PARTY_NOTICES.txt
+
+          ditto -c -k --sequesterRsrc --keepParent dist tdjson.xcframework.zip
+          shasum -a 256 tdjson.xcframework.zip | tee tdjson.xcframework.zip.sha256
+
+          echo "--- xcframework structure ---"
+          find dist/tdjson.xcframework -maxdepth 2 | sort
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "TDLib $TDLIB_TAG static iOS XCFramework" \
+              --notes "Official TDLib $TDLIB_TAG built from source for iOS device (arm64) and iOS simulator (arm64 + x86_64), including its official OpenSSL dependency. Packaged as a static XCFramework for the Jonathan Drive iOS app."
+          fi
+          gh release upload "$RELEASE_TAG" tdjson.xcframework.zip tdjson.xcframework.zip.sha256 --clobber
+
+      - name: Upload packaged artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tdjson-xcframework
+          path: |
+            tdjson.xcframework.zip
+            tdjson.xcframework.zip.sha256
+          if-no-files-found: error
