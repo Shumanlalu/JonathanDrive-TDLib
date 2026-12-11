@@ -13,6 +13,8 @@ permissions:
 env:
   TDLIB_TAG: v1.8.71
   RELEASE_TAG: tdlib-v1.8.71-static-ios-1
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
 jobs:
   build:
