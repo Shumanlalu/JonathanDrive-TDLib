@@ -11,6 +11,15 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
+      - name: Select latest Xcode
+        run: |
+          set -euo pipefail
+          latest="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "${latest:-}" ]; then
+            sudo xcode-select -s "$latest/Contents/Developer"
+          fi
+          xcodebuild -version
+
       - name: Host info
         run: |
           uname -m
