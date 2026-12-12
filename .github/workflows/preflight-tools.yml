@@ -1,0 +1,100 @@
+name: Preflight libtool/nm semantics
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/preflight-tools.yml'
+
+jobs:
+  preflight:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: Host info
+        run: |
+          uname -m
+          xcodebuild -version
+          which nm libtool lipo ar clang
+          nm --version 2>&1 | head -3 || true
+
+      - name: Build fixtures
+        run: |
+          set -euxo pipefail
+          rm -rf /tmp/pf && mkdir -p /tmp/pf && cd /tmp/pf
+
+          cat > td_json_client.c <<'EOF'
+          int td_json_client_create(void) { return 42; }
+          int td_json_client_send(void) { return 43; }
+          EOF
+
+          # Same member basename Buffer.o in both archives (duplicate member test)
+          cat > buf_a.c <<'EOF'
+          int buffer_from_a(void) { return 1; }
+          EOF
+          cat > buf_b.c <<'EOF'
+          int buffer_from_b(void) { return 2; }
+          EOF
+
+          # arm64-only object (device scenario)
+          clang -target arm64-apple-ios16.0 -c td_json_client.c -o td_json_client_arm64.o
+          ar rcs libarm64only.a td_json_client_arm64.o
+          clang -target arm64-apple-ios16.0 -c buf_a.c -o Buffer.o
+          ar rcs liba_arm64.a Buffer.o
+          rm -f Buffer.o
+          clang -target arm64-apple-ios16.0 -c buf_b.c -o Buffer.o
+          ar rcs libb_arm64.a Buffer.o
+          rm -f Buffer.o
+
+          # universal object (simulator scenario)
+          clang -target x86_64-apple-ios16.0-simulator -c td_json_client.c -o td_json_client_x86_64.o
+          clang -target arm64-apple-ios16.0-simulator -c td_json_client.c -o td_json_client_sim_arm64.o
+          lipo -create td_json_client_x86_64.o td_json_client_sim_arm64.o -output td_json_client_fat.o
+          ar rcs libfat.a td_json_client_fat.o
+
+      - name: Test nm on arm64-only archive (x86_64 host)
+        run: |
+          set -uxo pipefail
+          cd /tmp/pf
+          echo "--- lipo arm64only ---"; lipo -archs libarm64only.a
+          echo "--- nm -gU (no arch) ---"
+          nm -gU libarm64only.a; echo "nm_exit=$?"
+          echo "--- grep result ---"
+          nm -gU libarm64only.a 2>/dev/null | grep -q '_td_json_client_create'; echo "grep_exit=$?"
+          echo "--- nm -gU -arch arm64 ---"
+          nm -gU -arch arm64 libarm64only.a; echo "nmarch_exit=$?"
+          echo "--- nm -g ---"
+          nm -g libarm64only.a; echo "nmg_exit=$?"
+
+      - name: Test nm on universal archive
+        run: |
+          set -uxo pipefail
+          cd /tmp/pf
+          echo "--- lipo fat ---"; lipo -archs libfat.a
+          echo "--- nm -gU (no arch) ---"
+          nm -gU libfat.a; echo "nm_exit=$?"
+          nm -gU libfat.a 2>/dev/null | grep -q '_td_json_client_create'; echo "grep_exit=$?"
+          echo "--- nm -gU -arch x86_64 ---"
+          nm -gU -arch x86_64 libfat.a; echo "x86_exit=$?"
+
+      - name: Test libtool merge of arm64-only archives (duplicate member names)
+        run: |
+          set -uxo pipefail
+          cd /tmp/pf
+          libtool -static -o merged_arm64.a libarm64only.a liba_arm64.a libb_arm64.a; echo "libtool_exit=$?"
+          lipo -archs merged_arm64.a
+          echo "--- merged members ---"
+          ar -t merged_arm64.a
+          echo "--- merged nm -gU ---"
+          nm -gU merged_arm64.a; echo "nm_exit=$?"
+          nm -gU merged_arm64.a 2>/dev/null | grep -q '_td_json_client_create'; echo "grep_exit=$?"
+
+      - name: Test libtool merge of universal archives
+        run: |
+          set -uxo pipefail
+          cd /tmp/pf
+          libtool -static -o merged_fat.a libfat.a libfat.a; echo "libtool_exit=$?"
+          lipo -archs merged_fat.a
+          echo "--- merged_fat nm -gU ---"
+          nm -gU merged_fat.a; echo "nm_exit=$?"
+          nm -gU merged_fat.a 2>/dev/null | grep -q '_td_json_client_create'; echo "grep_exit=$?"
