@@ -121,22 +121,61 @@ if [ "${#TDLIB_LIBS[@]}" -eq 0 ]; then
   exit 1
 fi
 
+# Put tdjson_static first so its C entry points can never be shadowed by a
+# duplicate member name coming from another archive.
+JSON_STATIC_LIB=""
+for library in "${TDLIB_LIBS[@]}"; do
+  if [ "$(basename "$library")" = "libtdjson_static.a" ]; then
+    JSON_STATIC_LIB="$library"
+  fi
+done
+
+MERGED_LIBS=()
+if [ -n "$JSON_STATIC_LIB" ]; then
+  MERGED_LIBS+=("$JSON_STATIC_LIB")
+fi
+for library in "${TDLIB_LIBS[@]}"; do
+  if [ "$library" != "$JSON_STATIC_LIB" ]; then
+    MERGED_LIBS+=("$library")
+  fi
+done
+
+if [ "${#MERGED_LIBS[@]}" -ne "${#TDLIB_LIBS[@]}" ]; then
+  echo "libtdjson_static.a was not found in the installed libraries" >&2
+  exit 1
+fi
+
 libtool -static -o "$OUT_DIR/lib/libtdjson.a" \
-  "${TDLIB_LIBS[@]}" \
+  "${MERGED_LIBS[@]}" \
   "$OPENSSL_DIR/lib/libcrypto.a" \
   "$OPENSSL_DIR/lib/libssl.a"
 
 # Sanity checks: the C JSON entry points and the Telegram core must be present.
-if ! nm -gU "$OUT_DIR/lib/libtdjson.a" 2>/dev/null | grep -q '_td_json_client_create'; then
-  echo "libtdjson.a is missing td_json_client_create" >&2
-  exit 1
-fi
-if ! nm -gU "$OUT_DIR/lib/libtdjson.a" 2>/dev/null | grep -q '_td_json_client_send'; then
-  echo "libtdjson.a is missing td_json_client_send" >&2
+#
+# IMPORTANT: do not pipe `nm` into `grep -q`. Under `set -o pipefail`, grep -q
+# exits as soon as it matches, which closes the pipe; on a multi-hundred-MB
+# archive `nm` is still streaming and dies with SIGPIPE, making the pipeline
+# report failure even when the symbol exists. Capture the symbol table first.
+SYMBOL_DUMP="$WORK/symbols-$PLATFORM.txt"
+SYMBOL_ERR="$WORK/symbols-$PLATFORM.err"
+if ! nm -gU "$OUT_DIR/lib/libtdjson.a" > "$SYMBOL_DUMP" 2> "$SYMBOL_ERR"; then
+  echo "nm failed while reading libtdjson.a" >&2
+  cat "$SYMBOL_ERR" >&2
   exit 1
 fi
 
+for symbol in td_json_client_create td_json_client_send td_create_client_id td_send td_receive; do
+  if ! grep -q "_${symbol}\$" "$SYMBOL_DUMP"; then
+    echo "libtdjson.a is missing ${symbol}" >&2
+    echo "--- nm stderr ---" >&2
+    cat "$SYMBOL_ERR" >&2 || true
+    exit 1
+  fi
+done
+
 echo "Architectures: $(lipo -archs "$OUT_DIR/lib/libtdjson.a")"
+echo "Merged archive: $(ls -lh "$OUT_DIR/lib/libtdjson.a" | awk '{print $5}')"
+echo "Global defined symbols: $(wc -l < "$SYMBOL_DUMP" | tr -d ' ') lines"
 
 {
   echo "platform=$PLATFORM"
